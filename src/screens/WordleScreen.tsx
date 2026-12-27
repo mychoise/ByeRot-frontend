@@ -1,23 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router';
+import { useCompareWordleMutation, useStartWordleMutation } from '../api/queries';
 import { FloatingArcadeBg } from '../components/FloatingArcadeBg';
 import { Navbar } from '../components/Navbar';
 import { QwertyKeyboard, type KeyState } from '../components/QwertyKeyboard';
 import { useArcadeStore } from '../store/arcadeStore';
 
-const WORD_POOL = ['POKER', 'PIXEL', 'QUEST', 'LEVEL', 'SCORE', 'BONUS'];
-
-const INITIAL_KEY_STATES: Record<string, KeyState> = {
-  O: 'correct',
-  E: 'correct',
-  R: 'correct',
-  P: 'present',
-  S: 'absent',
-  A: 'absent',
-  K: 'absent',
-  L: 'absent',
-  V: 'absent',
-};
+interface SubmittedGuess {
+  word: string;
+  states: KeyState[];
+}
 
 function tileClassForState(state: KeyState | 'empty') {
   if (state === 'correct') {
@@ -33,61 +25,152 @@ function tileClassForState(state: KeyState | 'empty') {
 }
 
 export function WordleScreen() {
+  const userId = useArcadeStore((state) => state.userId);
   const addXp = useArcadeStore((state) => state.addXp);
-  const [wordIndex, setWordIndex] = useState(0);
-  const [guesses, setGuesses] = useState<string[]>(['SPARK', 'LOVER']);
+
+  const startWordleMutation = useStartWordleMutation();
+  const compareWordleMutation = useCompareWordleMutation();
+
+  const [targetWord, setTargetWord] = useState<string>('');
+  const [guesses, setGuesses] = useState<SubmittedGuess[]>([]);
   const [currentGuess, setCurrentGuess] = useState('');
-  const [keyStates, setKeyStates] = useState<Record<string, KeyState>>(INITIAL_KEY_STATES);
+  const [keyStates, setKeyStates] = useState<Record<string, KeyState>>({});
   const [gameOver, setGameOver] = useState(false);
-  const [status, setStatus] = useState('GUESS 3 OF 6');
+  const [status, setStatus] = useState('LOADING...');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [completeBanner, setCompleteBanner] = useState<{ title: string; subtitle: string } | null>(null);
 
-  const wordleSecret = WORD_POOL[wordIndex];
+  const startNewGame = useCallback(() => {
+    setGuesses([]);
+    setCurrentGuess('');
+    setKeyStates({});
+    setGameOver(false);
+    setCompleteBanner(null);
+    setErrorMsg(null);
+    setStatus('STARTING...');
+
+    startWordleMutation.mutate(userId, {
+      onSuccess: (data) => {
+        setTargetWord(data.word.toUpperCase());
+        setStatus('GUESS 1 OF 6');
+      },
+      onError: () => {
+        setErrorMsg('Could not connect to Wordle backend (localhost:3000).');
+        setStatus('OFFLINE');
+      },
+    });
+  }, [startWordleMutation, userId]);
+
+  useEffect(() => {
+    startWordleMutation.mutate(userId, {
+      onSuccess: (data) => {
+        setTargetWord(data.word.toUpperCase());
+        setStatus('GUESS 1 OF 6');
+      },
+      onError: () => {
+        setErrorMsg('Could not connect to Wordle backend (localhost:3000).');
+        setStatus('OFFLINE');
+      },
+    });
+    // Only run on mount or userId change
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId]);
 
   const submitGuess = useCallback(() => {
-    if (gameOver || currentGuess.length !== 5) return;
+    if (gameOver || currentGuess.length !== 5 || compareWordleMutation.isPending) return;
 
-    const nextGuesses = [...guesses, currentGuess];
-    const nextKeyStates = { ...keyStates };
+    const guessWord = currentGuess.toUpperCase();
+    setErrorMsg(null);
 
-    for (let i = 0; i < 5; i += 1) {
-      const ch = currentGuess[i];
-      if (ch === wordleSecret[i]) {
-        nextKeyStates[ch] = 'correct';
-      } else if (wordleSecret.includes(ch)) {
-        if (nextKeyStates[ch] !== 'correct') nextKeyStates[ch] = 'present';
-      } else if (!nextKeyStates[ch]) {
-        nextKeyStates[ch] = 'absent';
-      }
-    }
+    compareWordleMutation.mutate(
+      { userId, guessedWord: guessWord },
+      {
+        onSuccess: (data) => {
+          if ('error' in data) {
+            setErrorMsg(data.error);
+            return;
+          }
 
-    setGuesses(nextGuesses);
-    setKeyStates(nextKeyStates);
-    setCurrentGuess('');
+          if ('completed' in data) {
+            const secret = data.word.toUpperCase();
+            const rowStates: KeyState[] = guessWord.split('').map((ch, idx) => {
+              if (ch === secret[idx]) return 'correct';
+              if (secret.includes(ch)) return 'present';
+              return 'absent';
+            });
 
-    if (currentGuess === wordleSecret) {
-      setStatus(`SOLVED IN ${nextGuesses.length}!`);
-      setGameOver(true);
-      addXp(150);
-      setCompleteBanner({
-        title: `Solved "${wordleSecret}" in ${nextGuesses.length}!`,
-        subtitle: '+150 XP added to your ArcadePop profile.',
-      });
-    } else if (nextGuesses.length >= 6) {
-      setStatus(`WORD WAS ${wordleSecret}`);
-      setGameOver(true);
-      setCompleteBanner({
-        title: `Out of guesses — Word was ${wordleSecret}`,
-        subtitle: 'Try a New Word or jump into Hangman next.',
-      });
-    } else {
-      setStatus(`GUESS ${nextGuesses.length + 1} OF 6`);
-    }
-  }, [addXp, currentGuess, gameOver, guesses, keyStates, wordleSecret]);
+            const nextKeyStates = { ...keyStates };
+            guessWord.split('').forEach((ch, idx) => {
+              const st = rowStates[idx];
+              if (st === 'correct') nextKeyStates[ch] = 'correct';
+              else if (st === 'present' && nextKeyStates[ch] !== 'correct') nextKeyStates[ch] = 'present';
+              else if (!nextKeyStates[ch]) nextKeyStates[ch] = 'absent';
+            });
+
+            const nextGuesses = [...guesses, { word: guessWord, states: rowStates }];
+            setGuesses(nextGuesses);
+            setKeyStates(nextKeyStates);
+            setCurrentGuess('');
+            setGameOver(true);
+
+            if (data.completed) {
+              setStatus(`SOLVED IN ${nextGuesses.length}!`);
+              addXp(150);
+              setCompleteBanner({
+                title: `Solved "${secret}" in ${nextGuesses.length}!`,
+                subtitle: '+150 XP added to your ArcadePop profile.',
+              });
+            } else {
+              setStatus(`WORD WAS ${secret}`);
+              setCompleteBanner({
+                title: `Out of guesses — Word was ${secret}`,
+                subtitle: 'Try a New Word or jump into Hangman next.',
+              });
+            }
+            return;
+          }
+
+          // Progress response: { correct, present, wrong }
+          const nextKeyStates = { ...keyStates };
+          const rowStates: KeyState[] = guessWord.split('').map((ch, idx) => {
+            if (targetWord && ch === targetWord[idx]) {
+              nextKeyStates[ch] = 'correct';
+              return 'correct';
+            }
+            if (data.present.includes(ch) || data.correct.includes(ch)) {
+              if (nextKeyStates[ch] !== 'correct') nextKeyStates[ch] = 'present';
+              return 'present';
+            }
+            if (!nextKeyStates[ch]) nextKeyStates[ch] = 'absent';
+            return 'absent';
+          });
+
+          const nextGuesses = [...guesses, { word: guessWord, states: rowStates }];
+          setGuesses(nextGuesses);
+          setKeyStates(nextKeyStates);
+          setCurrentGuess('');
+
+          if (nextGuesses.length >= 6) {
+            setStatus(`WORD WAS ${targetWord || '???'}`);
+            setGameOver(true);
+            setCompleteBanner({
+              title: `Out of guesses — Word was ${targetWord}`,
+              subtitle: 'Try a New Word or jump into Hangman next.',
+            });
+          } else {
+            setStatus(`GUESS ${nextGuesses.length + 1} OF 6`);
+          }
+        },
+        onError: () => {
+          setErrorMsg('Failed to evaluate guess. Check backend connection.');
+        },
+      },
+    );
+  }, [addXp, compareWordleMutation, currentGuess, gameOver, guesses, keyStates, targetWord, userId]);
 
   const handleKeyInput = useCallback(
     (key: string) => {
-      if (gameOver) return;
+      if (gameOver || startWordleMutation.isPending) return;
       if (key === 'DEL' || key === 'BACKSPACE') {
         setCurrentGuess((prev) => prev.slice(0, -1));
       } else if (key === 'ENTER') {
@@ -96,7 +179,7 @@ export function WordleScreen() {
         setCurrentGuess((prev) => prev + key);
       }
     },
-    [currentGuess.length, gameOver, submitGuess],
+    [currentGuess.length, gameOver, startWordleMutation.isPending, submitGuess],
   );
 
   useEffect(() => {
@@ -110,16 +193,6 @@ export function WordleScreen() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleKeyInput]);
-
-  const handleReset = () => {
-    setWordIndex((prev) => (prev + 1) % WORD_POOL.length);
-    setGuesses([]);
-    setCurrentGuess('');
-    setKeyStates({});
-    setGameOver(false);
-    setStatus('GUESS 1 OF 6');
-    setCompleteBanner(null);
-  };
 
   return (
     <div className="min-h-screen flex flex-col bg-light-background text-light-on-background">
@@ -142,36 +215,38 @@ export function WordleScreen() {
               </span>
               <button
                 type="button"
-                onClick={handleReset}
-                className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs bg-light-primary text-light-on-primary border-2 border-ink-border rounded-full font-label text-label-md arcade-shadow-sm arcade-press transition-transform duration-state-change ease-state-change cursor-pointer"
+                onClick={startNewGame}
+                disabled={startWordleMutation.isPending}
+                className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs bg-light-primary text-light-on-primary border-2 border-ink-border rounded-full font-label text-label-md arcade-shadow-sm arcade-press transition-transform duration-state-change ease-state-change cursor-pointer disabled:opacity-60"
               >
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                   refresh
                 </span>
-                <span>New Word</span>
+                <span>{startWordleMutation.isPending ? 'Loading...' : 'New Word'}</span>
               </button>
             </div>
           </header>
 
+          {errorMsg && (
+            <div className="bg-light-error-container text-light-on-error-container border-2 border-ink-border rounded-lg px-gutter-md py-gutter-sm font-label text-label-sm">
+              {errorMsg}
+            </div>
+          )}
+
           {/* Full 6x5 Wordle Grid */}
           <div className="bg-light-surface border-2 border-ink-border rounded-lg p-gutter-md flex flex-col gap-gutter-sm max-w-md w-full mx-auto">
             {Array.from({ length: 6 }).map((_, r) => {
-              const word = guesses[r] || (r === guesses.length ? currentGuess : '');
-              const isSubmitted = r < guesses.length;
+              const submitted = guesses[r];
+              const word = submitted ? submitted.word : r === guesses.length ? currentGuess : '';
 
               return (
                 <div key={r} className="grid grid-cols-5 gap-gutter-md">
                   {Array.from({ length: 5 }).map((__, c) => {
                     const ch = word[c] || '';
-                    let state: KeyState | 'empty' = 'empty';
-                    if (isSubmitted) {
-                      if (ch === wordleSecret[c]) state = 'correct';
-                      else if (wordleSecret.includes(ch)) state = 'present';
-                      else state = 'absent';
-                    }
+                    const state = submitted ? submitted.states[c] : 'empty';
                     return (
                       <div key={c} className={tileClassForState(state)}>
-                        {ch || (r === guesses.length ? '_' : '')}
+                        {ch || (r === guesses.length && !gameOver ? '_' : '')}
                       </div>
                     );
                   })}

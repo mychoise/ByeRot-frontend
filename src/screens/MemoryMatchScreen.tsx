@@ -1,16 +1,74 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router';
+import {
+  useCompareMemoryMutation,
+  useStartMemoryMutation,
+  type MemoryCardItem,
+} from '../api/queries';
 import { FloatingArcadeBg } from '../components/FloatingArcadeBg';
 import { MemoryBoard } from '../components/MemoryBoard';
 import { Navbar } from '../components/Navbar';
 import { useArcadeStore } from '../store/arcadeStore';
 
 export function MemoryMatchScreen() {
+  const userId = useArcadeStore((state) => state.userId);
   const addXp = useArcadeStore((state) => state.addXp);
-  const [pairs, setPairs] = useState(2);
-  const [moves, setMoves] = useState(6);
-  const [resetSignal, setResetSignal] = useState(0);
+
+  const startMemoryMutation = useStartMemoryMutation();
+  const compareMemoryMutation = useCompareMemoryMutation();
+
+  const [backendCards, setBackendCards] = useState<MemoryCardItem[] | undefined>(undefined);
+  const [pairs, setPairs] = useState(0);
+  const [moves, setMoves] = useState(0);
   const [completed, setCompleted] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [boardVersion, setBoardVersion] = useState(0);
+
+  const startNewGame = useCallback(() => {
+    setCompleted(false);
+    setErrorMsg(null);
+    setPairs(0);
+    setMoves(0);
+
+    startMemoryMutation.mutate(userId, {
+      onSuccess: (cards) => {
+        setBackendCards(cards);
+        setBoardVersion((v) => v + 1);
+      },
+      onError: () => {
+        setErrorMsg('Could not connect to Memory Match backend (localhost:3000). Showing offline board.');
+      },
+    });
+  }, [startMemoryMutation, userId]);
+
+  useEffect(() => {
+    startMemoryMutation.mutate(userId, {
+      onSuccess: (cards) => {
+        setBackendCards(cards);
+        setBoardVersion((v) => v + 1);
+      },
+      onError: () => {
+        setErrorMsg('Could not connect to Memory Match backend (localhost:3000). Showing offline board.');
+      },
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId]);
+
+  const handleComparePair = useCallback(
+    async (firstValue: number, secondValue: number) => {
+      const res = await compareMemoryMutation.mutateAsync({
+        userId,
+        firstValue,
+        secondValue,
+      });
+      if ('isMatch' in res) {
+        return res.isMatch;
+      }
+      return firstValue === secondValue;
+    },
+    [compareMemoryMutation, userId],
+  );
 
   const handleStatsChange = useCallback(
     (nextPairs: number, nextMoves: number) => {
@@ -23,11 +81,6 @@ export function MemoryMatchScreen() {
     },
     [addXp, completed],
   );
-
-  const handleReset = () => {
-    setCompleted(false);
-    setResetSignal((n) => n + 1);
-  };
 
   const progressWidth = `${Math.round((pairs / 15) * 1000) / 10}%`;
 
@@ -59,13 +112,14 @@ export function MemoryMatchScreen() {
                 </span>
                 <button
                   type="button"
-                  onClick={handleReset}
-                  className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs bg-light-tertiary text-light-on-tertiary border-2 border-ink-border rounded-full font-label text-label-md arcade-shadow-sm arcade-press transition-transform duration-state-change ease-state-change cursor-pointer"
+                  onClick={startNewGame}
+                  disabled={startMemoryMutation.isPending}
+                  className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs bg-light-tertiary text-light-on-tertiary border-2 border-ink-border rounded-full font-label text-label-md arcade-shadow-sm arcade-press transition-transform duration-state-change ease-state-change cursor-pointer disabled:opacity-60"
                 >
                   <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                     shuffle
                   </span>
-                  <span>Shuffle Board</span>
+                  <span>{startMemoryMutation.isPending ? 'Loading...' : 'Shuffle Board'}</span>
                 </button>
               </div>
             </div>
@@ -83,7 +137,18 @@ export function MemoryMatchScreen() {
             </div>
           </header>
 
-          <MemoryBoard resetSignal={resetSignal} onStatsChange={handleStatsChange} />
+          {errorMsg && (
+            <div className="bg-light-error-container text-light-on-error-container border-2 border-ink-border rounded-lg px-gutter-md py-gutter-sm font-label text-label-sm">
+              {errorMsg}
+            </div>
+          )}
+
+          <MemoryBoard
+            key={boardVersion}
+            backendCards={backendCards}
+            onComparePair={backendCards ? handleComparePair : undefined}
+            onStatsChange={handleStatsChange}
+          />
 
           {completed && (
             <div className="bg-light-surface border-2 border-ink-border rounded-lg p-gutter-md arcade-shadow-sm flex flex-wrap items-center justify-between gap-gutter-md">

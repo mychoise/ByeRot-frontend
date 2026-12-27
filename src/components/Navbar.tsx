@@ -1,4 +1,6 @@
+import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
+import { useCreateUserMutation } from '../api/queries';
 import { useArcadeStore } from '../store/arcadeStore';
 
 interface NavbarProps {
@@ -9,12 +11,34 @@ interface NavbarProps {
 export function Navbar({ mode = 'hub', activeGame }: NavbarProps) {
   const xp = useArcadeStore((state) => state.xp);
   const streak = useArcadeStore((state) => state.streak);
+  const playerName = useArcadeStore((state) => state.playerName);
+  const setUser = useArcadeStore((state) => state.setUser);
+
+  const createUserMutation = useCreateUserMutation();
+  const [editingName, setEditingName] = useState(false);
+  const [nameInput, setNameInput] = useState(playerName);
 
   const gameNavItems = [
     { id: 'wordle' as const, label: 'Wordle', to: '/wordle', activeBg: 'bg-panel-wordle' },
     { id: 'hangman' as const, label: 'Hangman', to: '/hangman', activeBg: 'bg-panel-hangman' },
     { id: 'memory-match' as const, label: 'Memory Match', to: '/memory-match', activeBg: 'bg-panel-memory' },
   ];
+
+  const handleSaveName = (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = nameInput.trim();
+    if (!trimmed) return;
+    createUserMutation.mutate(trimmed, {
+      onSuccess: (data) => {
+        setUser(String(data.userId), data.name);
+        setEditingName(false);
+      },
+      onError: () => {
+        setUser(`player-${Date.now()}`, trimmed);
+        setEditingName(false);
+      },
+    });
+  };
 
   return (
     <header className="sticky top-0 z-30 bg-light-surface border-b-2 border-ink-border arcade-shadow-sm">
@@ -100,7 +124,42 @@ export function Navbar({ mode = 'hub', activeGame }: NavbarProps) {
           </nav>
         )}
 
-        <div className={`flex items-center gap-gutter-sm ${mode === 'game' ? 'order-2 md:order-3' : ''}`}>
+        <div className={`flex flex-wrap items-center gap-gutter-sm ${mode === 'game' ? 'order-2 md:order-3' : ''}`}>
+          {editingName ? (
+            <form onSubmit={handleSaveName} className="flex items-center gap-gutter-xs">
+              <input
+                type="text"
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+                maxLength={20}
+                placeholder="Player name"
+                className="w-28 px-gutter-sm py-gutter-xs bg-light-surface-container border-2 border-ink-border rounded-full font-label text-label-sm text-light-on-surface"
+              />
+              <button
+                type="submit"
+                disabled={createUserMutation.isPending}
+                className="px-gutter-sm py-gutter-xs bg-light-primary text-light-on-primary border-2 border-ink-border rounded-full font-label text-label-sm cursor-pointer"
+              >
+                {createUserMutation.isPending ? '...' : 'Save'}
+              </button>
+            </form>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setNameInput(playerName);
+                setEditingName(true);
+              }}
+              title="Click to register or change player name"
+              className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs bg-panel-wordle text-light-on-surface border-2 border-ink-border rounded-full font-label text-label-sm arcade-shadow-sm cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                person
+              </span>
+              <span>@{playerName}</span>
+            </button>
+          )}
+
           <span
             role="status"
             className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs bg-panel-meme text-light-on-surface border-2 border-ink-border rounded-full font-label text-label-sm tabular-nums arcade-shadow-sm"

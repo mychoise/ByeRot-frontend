@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { MemoryCardItem } from '../api/queries';
 
 const MEMORY_ICONS = [
   'rocket_launch',
@@ -21,13 +22,15 @@ const MEMORY_ICONS = [
 const INITIAL_PRE_MATCHED = new Set([0, 4, 9, 14]);
 
 interface MemoryTile {
-  id: number;
-  icon: string;
+  key: number;
+  cardId: number;
+  icon?: string;
+  image?: string;
   matched: boolean;
   flipped: boolean;
 }
 
-function createInitialTiles(shuffled: boolean): MemoryTile[] {
+function createFallbackTiles(shuffled: boolean): MemoryTile[] {
   const icons = [...MEMORY_ICONS, ...MEMORY_ICONS];
   if (shuffled) {
     icons.sort(() => Math.random() - 0.5);
@@ -35,7 +38,8 @@ function createInitialTiles(shuffled: boolean): MemoryTile[] {
   return icons.map((icon, index) => {
     const isMatched = !shuffled && INITIAL_PRE_MATCHED.has(index);
     return {
-      id: index,
+      key: index,
+      cardId: (index % 15) + 1,
       icon,
       matched: isMatched,
       flipped: isMatched,
@@ -43,19 +47,38 @@ function createInitialTiles(shuffled: boolean): MemoryTile[] {
   });
 }
 
+function createTilesFromBackend(cards: MemoryCardItem[]): MemoryTile[] {
+  return cards.map((card, index) => ({
+    key: card.position ?? index,
+    cardId: card.id,
+    image: card.image,
+    icon: MEMORY_ICONS[(card.id - 1) % MEMORY_ICONS.length],
+    matched: false,
+    flipped: false,
+  }));
+}
+
 interface MemoryBoardProps {
-  resetSignal?: number;
+  shuffledInitial?: boolean;
+  backendCards?: MemoryCardItem[];
+  onComparePair?: (firstCardId: number, secondCardId: number) => Promise<boolean>;
   onStatsChange?: (pairs: number, moves: number) => void;
 }
 
-export function MemoryBoard({ resetSignal = 0, onStatsChange }: MemoryBoardProps) {
-  const [tiles, setTiles] = useState<MemoryTile[]>(() => createInitialTiles(false));
+export function MemoryBoard({
+  shuffledInitial = false,
+  backendCards,
+  onComparePair,
+  onStatsChange,
+}: MemoryBoardProps) {
+  const [tiles, setTiles] = useState<MemoryTile[]>(() =>
+    backendCards ? createTilesFromBackend(backendCards) : createFallbackTiles(shuffledInitial),
+  );
   const [flippedIndices, setFlippedIndices] = useState<number[]>([]);
   const [lockBoard, setLockBoard] = useState(false);
-  const [moves, setMoves] = useState(6);
-  const [matchedPairs, setMatchedPairs] = useState(2);
+  const [moves, setMoves] = useState(backendCards || shuffledInitial ? 0 : 6);
+  const [matchedPairs, setMatchedPairs] = useState(backendCards || shuffledInitial ? 0 : 2);
   const timeoutRef = useRef<number | null>(null);
-  const isFirstRender = useRef(true);
 
   useEffect(() => {
     return () => {
@@ -65,23 +88,7 @@ export function MemoryBoard({ resetSignal = 0, onStatsChange }: MemoryBoardProps
     };
   }, []);
 
-  useEffect(() => {
-    if (isFirstRender.current) {
-      isFirstRender.current = false;
-      return;
-    }
-    if (timeoutRef.current !== null) {
-      window.clearTimeout(timeoutRef.current);
-    }
-    setTiles(createInitialTiles(true));
-    setFlippedIndices([]);
-    setLockBoard(false);
-    setMoves(0);
-    setMatchedPairs(0);
-    onStatsChange?.(0, 0);
-  }, [resetSignal, onStatsChange]);
-
-  const handleCardClick = (index: number) => {
+  const handleCardClick = async (index: number) => {
     const tile = tiles[index];
     if (lockBoard || tile.matched || tile.flipped) return;
 
@@ -97,7 +104,19 @@ export function MemoryBoard({ resetSignal = 0, onStatsChange }: MemoryBoardProps
       const firstTile = nextTiles[firstIdx];
       const secondTile = nextTiles[secondIdx];
 
-      if (firstTile.icon === secondTile.icon) {
+      setLockBoard(true);
+      let isMatch: boolean;
+      if (onComparePair) {
+        try {
+          isMatch = await onComparePair(firstTile.cardId, secondTile.cardId);
+        } catch {
+          isMatch = firstTile.cardId === secondTile.cardId;
+        }
+      } else {
+        isMatch = firstTile.icon === secondTile.icon;
+      }
+
+      if (isMatch) {
         const matchedTiles = nextTiles.map((t, i) =>
           i === firstIdx || i === secondIdx ? { ...t, matched: true } : t,
         );
@@ -105,10 +124,10 @@ export function MemoryBoard({ resetSignal = 0, onStatsChange }: MemoryBoardProps
         setTiles(matchedTiles);
         setMatchedPairs(nextPairs);
         setFlippedIndices([]);
+        setLockBoard(false);
         onStatsChange?.(nextPairs, nextMoves);
       } else {
         onStatsChange?.(matchedPairs, nextMoves);
-        setLockBoard(true);
         timeoutRef.current = window.setTimeout(() => {
           setTiles((prev) =>
             prev.map((t, i) =>
@@ -128,10 +147,10 @@ export function MemoryBoard({ resetSignal = 0, onStatsChange }: MemoryBoardProps
 
     return (
       <button
-        key={`${resetSignal}-${tile.id}`}
+        key={`${tile.key}-${index}`}
         type="button"
         onClick={() => handleCardClick(index)}
-        aria-label={tile.matched ? `Matched card ${num}: ${tile.icon}` : `Memory card ${num}`}
+        aria-label={tile.matched ? `Matched card ${num}` : `Memory card ${num}`}
         className={`memory-card memory-card-rect w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary rounded-md ${
           isFlipped ? 'is-flipped' : 'cursor-pointer'
         }`}
@@ -144,13 +163,17 @@ export function MemoryBoard({ resetSignal = 0, onStatsChange }: MemoryBoardProps
             }`}
           >
             <span
-              className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-light-surface border-2 border-ink-border arcade-shadow-sm flex items-center justify-center ${
+              className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-light-surface border-2 border-ink-border arcade-shadow-sm flex items-center justify-center overflow-hidden ${
                 tile.matched ? 'text-light-on-surface' : 'text-light-primary'
               }`}
             >
-              <span className="material-symbols-outlined memory-icon" aria-hidden="true">
-                {tile.icon}
-              </span>
+              {tile.image ? (
+                <img src={tile.image} alt="" className="w-7 h-7 object-contain" />
+              ) : (
+                <span className="material-symbols-outlined memory-icon" aria-hidden="true">
+                  {tile.icon}
+                </span>
+              )}
             </span>
           </span>
         </span>

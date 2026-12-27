@@ -1,65 +1,128 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router';
+import { useGuessHangmanMutation, useStartHangmanMutation } from '../api/queries';
 import { FloatingArcadeBg } from '../components/FloatingArcadeBg';
 import { Navbar } from '../components/Navbar';
 import { QwertyKeyboard, type KeyState } from '../components/QwertyKeyboard';
 import { useArcadeStore } from '../store/arcadeStore';
 
-const PHRASE_POOL = ['ARCADE', 'JOYSTICK', 'POWERUP', 'CONSOLE', 'PIXEL'];
-
-const INITIAL_STATES: Record<string, KeyState> = {
-  A: 'correct',
-  C: 'correct',
-  E: 'correct',
-  Z: 'absent',
-  Q: 'absent',
-};
+const MAX_FALSE_TRIES = 8;
 
 export function HangmanScreen() {
+  const userId = useArcadeStore((state) => state.userId);
   const addXp = useArcadeStore((state) => state.addXp);
-  const [phraseIndex, setPhraseIndex] = useState(0);
-  const [states, setStates] = useState<Record<string, KeyState>>(INITIAL_STATES);
-  const [lives, setLives] = useState(4);
+
+  const startHangmanMutation = useStartHangmanMutation();
+  const guessHangmanMutation = useGuessHangmanMutation();
+
+  const [secret, setSecret] = useState('');
+  const [revealedLetters, setRevealedLetters] = useState<string[]>([]);
+  const [states, setStates] = useState<Record<string, KeyState>>({});
+  const [lives, setLives] = useState(MAX_FALSE_TRIES);
   const [gameOver, setGameOver] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [completeBanner, setCompleteBanner] = useState<{ title: string; subtitle: string } | null>(null);
 
-  const secret = PHRASE_POOL[phraseIndex];
-  const misses = 6 - lives;
+  const misses = MAX_FALSE_TRIES - lives;
+
+  const startNewGame = useCallback(() => {
+    setStates({});
+    setLives(MAX_FALSE_TRIES);
+    setGameOver(false);
+    setCompleteBanner(null);
+    setErrorMsg(null);
+    setRevealedLetters([]);
+
+    startHangmanMutation.mutate(userId, {
+      onSuccess: (data) => {
+        const word = data.word.toUpperCase();
+        setSecret(word);
+        setRevealedLetters(Array(word.length).fill(''));
+      },
+      onError: () => {
+        setErrorMsg('Could not connect to Hangman backend (localhost:3000).');
+      },
+    });
+  }, [startHangmanMutation, userId]);
+
+  useEffect(() => {
+    startHangmanMutation.mutate(userId, {
+      onSuccess: (data) => {
+        const word = data.word.toUpperCase();
+        setSecret(word);
+        setRevealedLetters(Array(word.length).fill(''));
+      },
+      onError: () => {
+        setErrorMsg('Could not connect to Hangman backend (localhost:3000).');
+      },
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId]);
 
   const handleGuess = useCallback(
     (key: string) => {
-      if (gameOver || states[key] || lives <= 0) return;
+      if (gameOver || states[key] || lives <= 0 || !secret || guessHangmanMutation.isPending) return;
 
-      const nextStates = { ...states };
-      if (secret.includes(key)) {
-        nextStates[key] = 'correct';
-        setStates(nextStates);
+      guessHangmanMutation.mutate(
+        { userId, letter: key },
+        {
+          onSuccess: (data) => {
+            if ('word' in data) {
+              const target = data.word.toUpperCase();
+              setSecret(target);
+              setLives(0);
+              setGameOver(true);
+              setCompleteBanner({
+                title: `Out of lives — Phrase was "${target}"`,
+                subtitle: 'Try a New Phrase or jump into Memory Match next.',
+              });
+              return;
+            }
 
-        const solved = secret.split('').every((ch) => nextStates[ch] === 'correct');
-        if (solved) {
-          setGameOver(true);
-          addXp(120);
-          setCompleteBanner({
-            title: `Rescued "${secret}"!`,
-            subtitle: '+120 XP added to your ArcadePop profile.',
-          });
-        }
-      } else {
-        nextStates[key] = 'absent';
-        const nextLives = Math.max(0, lives - 1);
-        setStates(nextStates);
-        setLives(nextLives);
+            if ('message' in data) {
+              return;
+            }
 
-        if (nextLives === 0) {
-          setGameOver(true);
-          setCompleteBanner({
-            title: `Out of lives — Phrase was "${secret}"`,
-            subtitle: 'Try a New Phrase or jump into Memory Match next.',
-          });
-        }
-      }
+            if (data.correct) {
+              const nextStates: Record<string, KeyState> = { ...states, [key]: 'correct' };
+              const nextRevealed = [...revealedLetters];
+              data.position.forEach((pos) => {
+                nextRevealed[pos] = key;
+              });
+              setStates(nextStates);
+              setRevealedLetters(nextRevealed);
+
+              const solved = nextRevealed.every((ch) => ch !== '');
+              if (solved) {
+                setGameOver(true);
+                addXp(120);
+                setCompleteBanner({
+                  title: `Rescued "${secret}"!`,
+                  subtitle: '+120 XP added to your ArcadePop profile.',
+                });
+              }
+            } else {
+              const nextStates: Record<string, KeyState> = { ...states, [key]: 'absent' };
+              const nextLives = Math.max(0, lives - 1);
+              setStates(nextStates);
+              setLives(nextLives);
+
+              if (nextLives === 0) {
+                setGameOver(true);
+                setCompleteBanner({
+                  title: `Out of lives — Phrase was "${secret}"`,
+                  subtitle: 'Try a New Phrase or jump into Memory Match next.',
+                });
+              }
+            }
+          },
+          onError: () => {
+            setErrorMsg('Failed to submit letter guess. Check backend connection.');
+          },
+        },
+      );
     },
-    [addXp, gameOver, lives, secret, states],
+    [addXp, gameOver, guessHangmanMutation, lives, revealedLetters, secret, states, userId],
   );
 
   useEffect(() => {
@@ -73,14 +136,6 @@ export function HangmanScreen() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleGuess]);
-
-  const handleReset = () => {
-    setPhraseIndex((prev) => (prev + 1) % PHRASE_POOL.length);
-    setStates({});
-    setLives(6);
-    setGameOver(false);
-    setCompleteBanner(null);
-  };
 
   return (
     <div className="min-h-screen flex flex-col bg-light-background text-light-on-background">
@@ -103,20 +158,29 @@ export function HangmanScreen() {
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                   favorite
                 </span>
-                <span>{lives}/6 LIVES</span>
+                <span>
+                  {lives}/{MAX_FALSE_TRIES} LIVES
+                </span>
               </span>
               <button
                 type="button"
-                onClick={handleReset}
-                className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs bg-light-secondary text-light-on-secondary border-2 border-ink-border rounded-full font-label text-label-md arcade-shadow-sm arcade-press transition-transform duration-state-change ease-state-change cursor-pointer"
+                onClick={startNewGame}
+                disabled={startHangmanMutation.isPending}
+                className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs bg-light-secondary text-light-on-secondary border-2 border-ink-border rounded-full font-label text-label-md arcade-shadow-sm arcade-press transition-transform duration-state-change ease-state-change cursor-pointer disabled:opacity-60"
               >
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                   refresh
                 </span>
-                <span>New Phrase</span>
+                <span>{startHangmanMutation.isPending ? 'Loading...' : 'New Phrase'}</span>
               </button>
             </div>
           </header>
+
+          {errorMsg && (
+            <div className="bg-light-error-container text-light-on-error-container border-2 border-ink-border rounded-lg px-gutter-md py-gutter-sm font-label text-label-sm">
+              {errorMsg}
+            </div>
+          )}
 
           {/* Gallows + Phrase Progress */}
           <div className="bg-light-surface border-2 border-ink-border rounded-lg p-gutter-lg grid grid-cols-1 md:grid-cols-12 gap-gutter-lg items-center">
@@ -141,13 +205,15 @@ export function HangmanScreen() {
                 {misses >= 4 && <line x1="82" y1="62" x2="96" y2="72" />}
                 {misses >= 5 && <line x1="82" y1="80" x2="70" y2="98" />}
                 {misses >= 6 && <line x1="82" y1="80" x2="94" y2="98" />}
+                {misses >= 7 && <circle cx="78" cy="40" r="1.5" fill="currentColor" />}
+                {misses >= 8 && <circle cx="86" cy="40" r="1.5" fill="currentColor" />}
               </svg>
             </div>
 
             <div className="md:col-span-8 flex flex-col gap-gutter-md">
               <div className="flex flex-wrap items-center gap-gutter-sm font-label text-headline-md tracking-widest">
-                {secret.split('').map((ch, idx) => {
-                  const isCorrect = states[ch] === 'correct';
+                {(secret ? secret.split('') : Array(5).fill('')).map((ch, idx) => {
+                  const isCorrect = Boolean(revealedLetters[idx]);
                   const revealed = isCorrect || gameOver;
                   const slotClass = isCorrect
                     ? 'w-11 h-14 inline-flex items-center justify-center bg-success text-on-success border-2 border-ink-border rounded-md'
@@ -157,7 +223,7 @@ export function HangmanScreen() {
 
                   return (
                     <span key={idx} className={slotClass}>
-                      {revealed ? ch : '_'}
+                      {revealed ? ch || '_' : '_'}
                     </span>
                   );
                 })}

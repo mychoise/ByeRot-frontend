@@ -47,7 +47,11 @@ export function MemoryMatchHubSection() {
           </span>
           <button
             type="button"
-            onClick={() => setResetSignal((n) => n + 1)}
+            onClick={() => {
+              setResetSignal((n) => n + 1);
+              setPairs(0);
+              setMoves(0);
+            }}
             className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs bg-light-surface text-light-on-surface border-2 border-ink-border rounded-full font-label text-label-md arcade-shadow-sm arcade-press transition-transform duration-state-change ease-state-change cursor-pointer"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
@@ -147,7 +151,11 @@ export function MemoryMatchHubSection() {
       </div>
 
       <div ref={boardRef}>
-        <MemoryBoard resetSignal={resetSignal} onStatsChange={handleStatsChange} />
+        <MemoryBoard
+          key={resetSignal}
+          shuffledInitial={resetSignal > 0}
+          onStatsChange={handleStatsChange}
+        />
       </div>
     </section>
   );
